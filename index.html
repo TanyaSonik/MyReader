@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Читалка">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#005b75">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<title>Моя читалка</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-theme="dark">
+<header>
+  <button id="back" hidden aria-label="Назад">‹</button>
+  <h1 id="title">Мои книги</h1>
+  <button id="menu" hidden aria-label="Настройки">Aa</button>
+</header>
+
+<main id="library">
+  <label class="add">＋ Добавить книгу или аудио<input id="file" type="file" multiple hidden></label>
+  <p class="hint">FB2, FB2.ZIP, EPUB, TXT или MP3. Книги хранятся только на этом телефоне.</p>
+  <ul id="books"></ul>
+</main>
+
+<main id="reader" hidden><article id="text"></article></main>
+
+<main id="player" hidden>
+  <ol id="tracks"></ol>
+</main>
+
+<section id="settings" hidden>
+  <div class="row">Размер <span><button data-size="-1">A−</button><button data-size="1">A+</button></span></div>
+  <div class="row">Тема <span><button data-theme-set="dark">Ночь</button><button data-theme-set="sepia">Сепия</button><button data-theme-set="light">День</button></span></div>
+  <label class="row">Голос <select id="voice"></select></label>
+  <label class="row">Скорость <input id="rate" type="range" min="0.7" max="2" step="0.1"></label>
+  <label class="row">Оглавление <select id="toc"></select></label>
+</section>
+
+<footer id="ttsbar" hidden>
+  <button id="speak">▶ Читать вслух</button><span id="percent"></span>
+</footer>
+<footer id="audiobar" hidden>
+  <audio id="audio" controls preload="metadata"></audio>
+  <div><button id="rew">−15 с</button><button id="speed">1×</button><button id="fwd">+15 с</button></div>
+</footer>
+<div id="toast" hidden></div>
+<script src="jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,252 @@
+const $ = id => document.getElementById(id);
+const prefs = JSON.parse(localStorage.prefs || '{"size":20,"theme":"dark","rate":1}');
+const savePrefs = () => localStorage.prefs = JSON.stringify(prefs);
+let current = null, speaking = false, para = 0, track = 0, audioUrl = null, speakRun = 0, restoring = false;
+
+const dbp = new Promise((ok, no) => {
+  const r = indexedDB.open('chitalka', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('books', { keyPath: 'id' });
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+async function store(mode, fn) {
+  const db = await dbp;
+  return new Promise((ok, no) => {
+    const t = db.transaction('books', mode), req = fn(t.objectStore('books'));
+    t.oncomplete = () => ok(req.result); t.onerror = t.onabort = () => no(t.error);
+  });
+}
+const save = b => store('readwrite', s => s.put(b));
+
+function toast(msg) {
+  $('toast').textContent = msg; $('toast').hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => $('toast').hidden = true, 4000);
+}
+
+/* ---------- разбор файлов: на выходе только простые блоки текста ---------- */
+function decode(buf) {
+  const head = new TextDecoder('latin1').decode(buf.slice(0, 200));
+  const enc = head.match(/encoding=["']([\w-]+)["']/i)?.[1];
+  if (enc) return new TextDecoder(enc).decode(buf);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+  catch { return new TextDecoder('windows-1251').decode(buf); }
+}
+const clean = s => s.replace(/\s+/g, ' ').trim();
+const xml = s => new DOMParser().parseFromString(s, 'application/xml');
+const all = (node, name) => [...node.getElementsByTagNameNS('*', name)];
+
+function parseFb2(buf) {
+  const doc = xml(decode(buf));
+  if (all(doc, 'parsererror').length) throw new Error('файл FB2 повреждён');
+  const blocks = [];
+  const walk = el => {
+    for (const c of el.children) {
+      const n = c.localName;
+      if (n === 'title') { const t = clean([...c.children].map(x => x.textContent).join(' ')); if (t) blocks.push({ h: true, t }); }
+      else if (['p', 'v', 'subtitle', 'text-author'].includes(n)) { const t = clean(c.textContent); if (t) blocks.push({ t }); }
+      else walk(c);
+    }
+  };
+  const bodies = all(doc, 'body').filter(b => b.getAttribute('name') !== 'notes');
+  bodies.forEach(walk);
+  const info = all(doc, 'title-info')[0];
+  const title = info && clean(all(info, 'book-title')[0]?.textContent || '');
+  const image = info && all(all(info, 'coverpage')[0] || info, 'image')[0];
+  const href = image && [...image.attributes].find(a => a.localName === 'href')?.value.slice(1);
+  const bin = href && all(doc, 'binary').find(b => b.id === href);
+  const cover = bin ? `data:${bin.getAttribute('content-type') || 'image/jpeg'};base64,${bin.textContent.replace(/\s/g, '')}` : null;
+  return { title, cover, blocks };
+}
+
+async function parseEpub(zip) {
+  const read = async p => {
+    const f = zip.file(p); if (!f) throw new Error('в EPUB нет файла ' + p);
+    return decode(await f.async('uint8array'));
+  };
+  const opfPath = all(xml(await read('META-INF/container.xml')), 'rootfile')[0].getAttribute('full-path');
+  const opf = xml(await read(opfPath));
+  const base = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
+  const items = new Map(all(opf, 'item').map(i => [i.getAttribute('id'), i]));
+  const path = i => new URL(i.getAttribute('href'), 'http://x/' + base).pathname.slice(1);
+  const blocks = [];
+  for (const ref of all(opf, 'itemref')) {
+    const item = items.get(ref.getAttribute('idref')); if (!item) continue;
+    const doc = new DOMParser().parseFromString(await read(decodeURIComponent(path(item))), 'text/html');
+    const sel = 'h1,h2,h3,h4,p,li,blockquote,div';
+    for (const el of doc.body.querySelectorAll(sel)) {
+      if (el.querySelector(sel)) continue;
+      const t = clean(el.textContent); if (t) blocks.push({ h: /^H/.test(el.tagName), t });
+    }
+  }
+  return { title: clean(all(opf, 'title')[0]?.textContent || ''), cover: null, blocks };
+}
+
+async function parseBook(file) {
+  let name = file.name, buf = new Uint8Array(await file.arrayBuffer()), book;
+  if (/\.(zip|epub)$/i.test(name)) {
+    const zip = await JSZip.loadAsync(buf);
+    if (zip.file('META-INF/container.xml')) book = await parseEpub(zip);
+    else {
+      const inner = Object.values(zip.files).find(f => /\.(fb2|txt)$/i.test(f.name));
+      if (!inner) throw new Error('в архиве нет книги');
+      name = inner.name; buf = await inner.async('uint8array');
+    }
+  }
+  if (!book && /\.fb2$/i.test(name)) book = parseFb2(buf);
+  if (!book && /\.txt$/i.test(name)) book = { blocks: decode(buf).split(/\r?\n/).map(clean).filter(Boolean).map(t => ({ t })) };
+  if (!book) throw new Error('этот формат пока не открывается');
+  if (!book.blocks.length) throw new Error('в файле не нашлось текста');
+  book.title ||= file.name.replace(/(\.fb2|\.txt|\.epub)?(\.zip)?$/i, '');
+  return book;
+}
+
+/* ---------- библиотека ---------- */
+$('file').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  const isAudio = f => /\.(mp3|m4a|m4b)$/i.test(f.name);
+  const audio = files.filter(isAudio).sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true }));
+  navigator.storage?.persist?.();
+  try {
+    if (audio.length) await save({ id: crypto.randomUUID(), type: 'audio', title: audio[0].name.replace(/\.\w+$/, ''), files: audio.map(f => ({ name: f.name, blob: f })), track: 0, time: 0, progress: 0 });
+    for (const f of files.filter(f => !isAudio(f))) {
+      toast('Открываю ' + f.name + '…');
+      await save({ id: crypto.randomUUID(), type: 'text', ...await parseBook(f), pos: 0, progress: 0 });
+    }
+    $('toast').hidden = true;
+  } catch (err) { toast('Не получилось: ' + err.message); }
+  showLibrary();
+};
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e;
+}
+
+async function showLibrary() {
+  stopSpeak(); $('audio').pause(); current = null;
+  for (const id of ['reader', 'player', 'settings', 'ttsbar', 'audiobar', 'back', 'menu']) $(id).hidden = true;
+  $('library').hidden = false; $('title').textContent = 'Мои книги';
+  const books = await store('readonly', s => s.getAll());
+  $('books').replaceChildren(...books.map(b => {
+    const del = el('button', { textContent: '✕', ariaLabel: 'Удалить' });
+    del.onclick = async e => { e.stopPropagation(); if (confirm(`Удалить «${b.title}»?`)) { await store('readwrite', s => s.delete(b.id)); showLibrary(); } };
+    const li = el('li', {},
+      b.cover ? el('img', { src: b.cover, alt: '' }) : el('div', { className: 'nocover', textContent: b.type === 'audio' ? '🎧' : '📖' }),
+      el('div', { className: 'info' }, b.title, el('progress', { max: 1, value: b.progress }), el('small', { textContent: b.type === 'audio' ? `Аудио, частей: ${b.files.length}` : `Прочитано ${Math.round(b.progress * 100)}%` })),
+      del);
+    li.onclick = () => open(b);
+    return li;
+  }));
+}
+
+function open(b) {
+  current = b; $('library').hidden = true; $('back').hidden = false; $('title').textContent = b.title;
+  if (b.type === 'audio') {
+    $('player').hidden = $('audiobar').hidden = false;
+    $('tracks').replaceChildren(...b.files.map((f, i) => el('li', { textContent: f.name, onclick: () => playTrack(i, 0, true) })));
+    return playTrack(b.track, b.time, false);
+  }
+  $('reader').hidden = $('ttsbar').hidden = $('menu').hidden = false;
+  $('text').replaceChildren(...b.blocks.map(x => el(x.h ? 'h2' : 'p', { textContent: x.t })));
+  $('toc').replaceChildren(el('option', { value: '', textContent: 'Перейти к главе…' }),
+    ...b.blocks.flatMap((x, i) => x.h ? [el('option', { value: i, textContent: x.t.slice(0, 60) })] : []));
+  restoring = true; goTo(b.pos); showPercent();
+  requestAnimationFrame(() => restoring = false);
+}
+const goTo = i => { para = i; if (i) $('text').children[i]?.scrollIntoView(); else scrollTo(0, 0); };
+const showPercent = () => $('percent').textContent = Math.round(current.progress * 100) + '%';
+
+function setPos(i) {
+  current.pos = para = i; current.progress = current.blocks.length > 1 ? i / (current.blocks.length - 1) : 1;
+  showPercent(); clearTimeout(setPos.t); const b = current; setPos.t = setTimeout(() => save(b), 300);
+}
+addEventListener('scroll', () => {
+  if (current?.type !== 'text' || speaking || restoring) return;
+  const top = document.querySelector('header').offsetHeight + 4;
+  const i = [...$('text').children].findIndex(p => p.getBoundingClientRect().bottom > top);
+  if (i >= 0) setPos(i);
+}, { passive: true });
+
+/* ---------- чтение вслух голосами телефона ---------- */
+const synth = window.speechSynthesis;
+function fillVoices() {
+  const voices = (synth?.getVoices() || []).filter(v => v.lang.startsWith('ru'));
+  $('voice').replaceChildren(...voices.map(v => el('option', { value: v.voiceURI, textContent: v.name })));
+  if (voices.some(v => v.voiceURI === prefs.voice)) $('voice').value = prefs.voice;
+}
+if (synth) synth.onvoiceschanged = fillVoices;
+let wake = null;
+function stopSpeak() {
+  speaking = false; speakRun++; synth?.cancel(); wake?.release(); wake = null;
+  $('speak').textContent = '▶ Читать вслух';
+  document.querySelector('.now')?.classList.remove('now');
+}
+function speakFrom(i, run) {
+  if (run !== speakRun) return;
+  const p = $('text').children[i];
+  if (!p) return stopSpeak();
+  document.querySelector('#text .now')?.classList.remove('now');
+  p.classList.add('now'); p.scrollIntoView({ block: 'start' }); setPos(i);
+  const parts = p.textContent.match(/[^.!?…]+[.!?…]*\s*/g) || [p.textContent];
+  parts.forEach((t, k) => {
+    const u = new SpeechSynthesisUtterance(t);
+    u.lang = 'ru-RU'; u.rate = prefs.rate;
+    u.voice = synth.getVoices().find(v => v.voiceURI === prefs.voice) || null;
+    if (k === parts.length - 1) u.onend = () => speakFrom(i + 1, run);
+    synth.speak(u);
+  });
+}
+$('speak').onclick = async () => {
+  if (speaking) return stopSpeak();
+  if (!synth) return toast('В этом браузере нет чтения вслух');
+  speaking = true; $('speak').textContent = '⏸ Пауза';
+  speakFrom(para, ++speakRun);
+  try { wake = await navigator.wakeLock?.request('screen'); } catch {}
+};
+
+/* ---------- аудиокниги: играют и при выключенном экране ---------- */
+const audio = $('audio');
+function playTrack(i, time, play) {
+  const b = current; track = i;
+  if (audioUrl) URL.revokeObjectURL(audioUrl);
+  audio.src = audioUrl = URL.createObjectURL(b.files[i].blob);
+  audio.onloadedmetadata = () => { audio.currentTime = time; audio.playbackRate = prefs.audioRate || 1; };
+  [...$('tracks').children].forEach((li, k) => li.classList.toggle('now', k === i));
+  if (play) audio.play();
+  if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({ title: b.files[i].name, album: b.title });
+}
+let lastSave = 0;
+function saveAudio() {
+  if (current?.type !== 'audio' || !audio.duration) return;
+  Object.assign(current, { track, time: audio.currentTime, progress: (track + audio.currentTime / audio.duration) / current.files.length });
+  save(current);
+}
+audio.ontimeupdate = () => { if (Date.now() - lastSave > 3000) { lastSave = Date.now(); saveAudio(); } };
+audio.onpause = saveAudio;
+audio.onended = () => { if (current && track + 1 < current.files.length) playTrack(track + 1, 0, true); };
+$('rew').onclick = () => audio.currentTime -= 15;
+$('fwd').onclick = () => audio.currentTime += 15;
+$('speed').onclick = () => {
+  const s = [1, 1.25, 1.5, 2, 0.8];
+  prefs.audioRate = s[(s.indexOf(prefs.audioRate || 1) + 1) % s.length]; savePrefs();
+  audio.playbackRate = prefs.audioRate; $('speed').textContent = prefs.audioRate + '×';
+};
+
+/* ---------- настройки ---------- */
+function apply() {
+  document.body.dataset.theme = prefs.theme;
+  document.documentElement.style.setProperty('--size', prefs.size + 'px');
+  $('rate').value = prefs.rate; $('speed').textContent = (prefs.audioRate || 1) + '×';
+}
+$('settings').onclick = e => {
+  const d = e.target.dataset;
+  if (d.size) prefs.size = Math.min(34, Math.max(15, prefs.size + 2 * d.size));
+  if (d.themeSet) prefs.theme = d.themeSet;
+  if (d.size || d.themeSet) { savePrefs(); apply(); if (d.size) goTo(para); }
+};
+$('menu').onclick = () => { fillVoices(); $('settings').hidden = !$('settings').hidden; };
+$('voice').onchange = e => { prefs.voice = e.target.value; savePrefs(); };
+$('rate').onchange = e => { prefs.rate = +e.target.value; savePrefs(); };
+$('toc').onchange = e => { if (e.target.value === '') return; stopSpeak(); $('settings').hidden = true; goTo(+e.target.value); setPos(+e.target.value); };
+$('back').onclick = () => { saveAudio(); showLibrary(); };
+
+apply(); showLibrary();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
