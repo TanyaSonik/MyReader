@@ -208,7 +208,7 @@ function fillVoices() {
 if (synth) synth.onvoiceschanged = fillVoices;
 let wake = null;
 function stopSpeak() {
-  speaking = false; speakRun++; synth?.cancel(); wake?.release(); wake = null;
+  speaking = false; speakRun++; clearTimeout(speakFrom.t); synth?.cancel(); wake?.release(); wake = null;
   $('speak').textContent = '▶ Читать вслух';
   document.querySelector('.now')?.classList.remove('now');
 }
@@ -218,11 +218,15 @@ function speakFrom(i, run) {
   if (!p) return stopSpeak();
   document.querySelector('#text .now')?.classList.remove('now');
   p.classList.add('now'); p.scrollIntoView({ block: 'start' }); setPos(i);
+  clearTimeout(speakFrom.t);
+  speakFrom.t = setTimeout(() => { if (run === speakRun) toast('Голос не отвечает. Выключите беззвучный режим или откройте читалку в Safari.'); }, 4000);
   const parts = p.textContent.match(/[^.!?…]+[.!?…]*\s*/g) || [p.textContent];
   parts.forEach((t, k) => {
     const u = new SpeechSynthesisUtterance(t);
     u.lang = 'ru-RU'; u.rate = prefs.rate;
     u.voice = synth.getVoices().find(v => v.voiceURI === prefs.voice) || null;
+    u.onstart = () => clearTimeout(speakFrom.t);
+    u.onerror = e => { if (run === speakRun) { clearTimeout(speakFrom.t); stopSpeak(); toast('Голос не запустился: ' + e.error); } };
     if (k === parts.length - 1) u.onend = () => speakFrom(i + 1, run);
     synth.speak(u);
   });
@@ -231,6 +235,8 @@ $('speak').onclick = async () => {
   if (speaking) return stopSpeak();
   if (!synth) return toast('В этом браузере нет чтения вслух');
   speaking = true; $('speak').textContent = '⏸ Пауза';
+  // просим iOS считать это воспроизведением, а не сигналом уведомления (поддерживается не везде)
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
   speakFrom(para, ++speakRun);
   try { wake = await navigator.wakeLock?.request('screen'); } catch {}
 };
