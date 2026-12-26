@@ -80,11 +80,44 @@ async function parseEpub(zip) {
   return { title: clean(all(opf, 'title')[0]?.textContent || ''), cover: null, blocks };
 }
 
+async function parseDocx(zip) {
+  const read = async p => zip.file(p) ? xml(decode(await zip.file(p).async('uint8array'))) : null;
+  const val = (node, name) => { const e = node && all(node, name)[0]; return e && [...e.attributes].find(a => a.localName === 'val')?.value; };
+  const styles = await read('word/styles.xml');
+  const headings = new Set((styles ? all(styles, 'style') : [])
+    .filter(s => /^(heading|title|заголовок)/i.test(val(s, 'name') || ''))
+    .map(s => [...s.attributes].find(a => a.localName === 'styleId')?.value));
+  const doc = await read('word/document.xml');
+  all(doc, 'Fallback').forEach(e => e.remove()); // копии надписей для старых версий Word
+  const owner = e => { while (e && e.localName !== 'p') e = e.parentElement; return e; };
+  const blocks = [];
+  for (const p of all(doc, 'p')) {
+    const t = clean([...p.getElementsByTagName('*')].filter(e => owner(e) === p)
+      .map(e => e.localName === 't' ? e.textContent : ['tab', 'br', 'cr'].includes(e.localName) && e.parentElement.localName === 'r' ? ' ' : '').join(''));
+    if (t) blocks.push({ h: headings.has(val(p, 'pStyle')), t });
+  }
+  return { title: '', cover: null, blocks: joinBroken(blocks) };
+}
+
+// после конвертации из PDF абзацы часто разорваны на строки и слова: склеиваем обратно
+function joinBroken(blocks) {
+  const out = [];
+  for (const b of blocks) {
+    if (/^\d{1,4}$/.test(b.t)) continue; // номера страниц
+    const prev = out[out.length - 1];
+    if (prev && !prev.h && !b.h && !/[.!?…:;][»"”)]*$/.test(prev.t) && /^\p{Ll}/u.test(b.t)) {
+      prev.t = /\p{L}-$/u.test(prev.t) ? prev.t.slice(0, -1) + b.t : prev.t + ' ' + b.t;
+    } else out.push({ ...b });
+  }
+  return out;
+}
+
 async function parseBook(file) {
   let name = file.name, buf = new Uint8Array(await file.arrayBuffer()), book;
-  if (/\.(zip|epub)$/i.test(name)) {
+  if (/\.(zip|epub|docx)$/i.test(name)) {
     const zip = await JSZip.loadAsync(buf);
-    if (zip.file('META-INF/container.xml')) book = await parseEpub(zip);
+    if (zip.file('word/document.xml')) book = await parseDocx(zip);
+    else if (zip.file('META-INF/container.xml')) book = await parseEpub(zip);
     else {
       const inner = Object.values(zip.files).find(f => /\.(fb2|txt)$/i.test(f.name));
       if (!inner) throw new Error('в архиве нет книги');
@@ -95,7 +128,7 @@ async function parseBook(file) {
   if (!book && /\.txt$/i.test(name)) book = { blocks: decode(buf).split(/\r?\n/).map(clean).filter(Boolean).map(t => ({ t })) };
   if (!book) throw new Error('этот формат пока не открывается');
   if (!book.blocks.length) throw new Error('в файле не нашлось текста');
-  book.title ||= file.name.replace(/(\.fb2|\.txt|\.epub)?(\.zip)?$/i, '');
+  book.title ||= file.name.replace(/(\.fb2|\.txt|\.epub|\.docx)?(\.zip)?$/i, '');
   return book;
 }
 
