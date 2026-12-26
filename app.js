@@ -219,29 +219,56 @@ function fillVoices() {
 if (synth) synth.onvoiceschanged = fillVoices;
 let wake = null;
 function stopSpeak() {
-  speaking = false; speakRun++; clearTimeout(speakFrom.t); synth?.cancel(); wake?.release(); wake = null;
+  speaking = false; speakRun++; clearTimeout(speakFrom.t); clearInterval(speakFrom.poll); synth?.cancel(); wake?.release(); wake = null;
   $('speak').textContent = '▶ Читать вслух';
   document.querySelector('.now')?.classList.remove('now');
+}
+function mark(i) {
+  document.querySelector('#text .now')?.classList.remove('now');
+  const p = $('text').children[i];
+  p.classList.add('now'); restoring = true; p.scrollIntoView({ block: 'start' }); setPos(i);
+  clearTimeout(mark.t); mark.t = setTimeout(() => restoring = false, 300);
 }
 function speakFrom(i, run) {
   if (run !== speakRun) return;
   const p = $('text').children[i];
   if (!p) return stopSpeak();
-  document.querySelector('#text .now')?.classList.remove('now');
-  p.classList.add('now'); p.scrollIntoView({ block: 'start' }); setPos(i);
-  clearTimeout(speakFrom.t);
-  speakFrom.t = setTimeout(() => { if (run === speakRun) toast('Голос не отвечает. Выключите беззвучный режим или откройте читалку в Safari.'); }, 4000);
+  mark(i);
   const parts = p.textContent.match(/[^.!?…]+[.!?…]*\s*/g) || [p.textContent];
-  parts.forEach((t, k) => {
-    const u = new SpeechSynthesisUtterance(t);
+  let k = 0;
+  const say = () => {
+    if (run !== speakRun) return;
+    if (k === parts.length) return speakFrom(i + 1, run);
+    const u = speakFrom.u = new SpeechSynthesisUtterance(parts[k++]); // ссылка нужна: иначе iOS теряет событие конца фразы
     u.lang = 'ru-RU'; u.rate = prefs.rate;
     u.voice = synth.getVoices().find(v => v.voiceURI === prefs.voice) || null;
-    u.onstart = () => clearTimeout(speakFrom.t);
-    u.onerror = e => { if (run === speakRun) { clearTimeout(speakFrom.t); stopSpeak(); toast('Голос не запустился: ' + e.error); } };
-    if (k === parts.length - 1) u.onend = () => speakFrom(i + 1, run);
+    let started = false, done = false, quiet = 0;
+    const next = () => { if (done || run !== speakRun) return; done = true; clearInterval(speakFrom.poll); clearTimeout(speakFrom.t); say(); };
+    u.onstart = () => { started = true; clearTimeout(speakFrom.t); };
+    u.onend = next;
+    u.onerror = e => { if (run === speakRun) { stopSpeak(); toast('Голос не запустился: ' + e.error); } };
+    clearTimeout(speakFrom.t); clearInterval(speakFrom.poll);
+    speakFrom.t = setTimeout(() => { if (run === speakRun && !started) toast('Голос не отвечает. Выключите беззвучный режим или откройте читалку в Safari.'); }, 4000);
+    // запасной способ: айфон иногда не сообщает, что фраза закончилась
+    speakFrom.poll = setInterval(() => {
+      quiet = synth.speaking || synth.pending ? 0 : quiet + 1;
+      if (synth.speaking) started = true;
+      if (started && quiet >= 2) next();
+    }, 300);
     synth.speak(u);
-  });
+    started = synth.speaking || synth.pending;
+  };
+  say();
 }
+function jump(i) {
+  i = Math.max(0, Math.min($('text').children.length - 1, i));
+  if (!speaking) return mark(i);
+  const run = ++speakRun; synth.cancel(); mark(i);
+  setTimeout(() => speakFrom(i, run), 150);
+}
+$('prev').onclick = () => jump(para - 1);
+$('next').onclick = () => jump(para + 1);
+$('text').onclick = e => { const p = e.target.closest('#text > *'); if (p) jump([...$('text').children].indexOf(p)); };
 $('speak').onclick = async () => {
   if (speaking) return stopSpeak();
   if (!synth) return toast('В этом браузере нет чтения вслух');
