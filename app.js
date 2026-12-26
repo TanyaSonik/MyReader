@@ -134,12 +134,23 @@ async function parseBook(file) {
 
 /* ---------- библиотека ---------- */
 $('file').onchange = async e => {
-  const files = [...e.target.files]; e.target.value = '';
+  const picked = [...e.target.files]; e.target.value = '';
   const isAudio = f => /\.(mp3|m4a|m4b)$/i.test(f.name);
+  const files = [];
+  try {
+    for (const f of picked) {
+      if (!/\.zip$/i.test(f.name)) { files.push(f); continue; }
+      toast('Открываю ' + f.name + '…');
+      const zip = await JSZip.loadAsync(f);
+      const tracks = Object.values(zip.files).filter(x => !x.dir && isAudio(x) && !x.name.startsWith('__MACOSX'));
+      if (!tracks.length) { files.push(f); continue; } // это архив с книгой, не с аудио
+      for (const t of tracks) files.push(new File([await t.async('blob')], t.name.split('/').pop(), { type: /mp3$/i.test(t.name) ? 'audio/mpeg' : 'audio/mp4' }));
+    }
+  } catch (err) { return toast('Не получилось: ' + err.message); }
   const audio = files.filter(isAudio).sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true }));
   navigator.storage?.persist?.();
   try {
-    if (audio.length) await save({ id: crypto.randomUUID(), type: 'audio', title: audio[0].name.replace(/\.\w+$/, ''), files: audio.map(f => ({ name: f.name, blob: f })), track: 0, time: 0, progress: 0 });
+    if (audio.length) await save({ id: crypto.randomUUID(), type: 'audio', title: audio[0].name.replace(/\.\w+$/, '').replace(audio.length > 1 ? /[\s_-]*\d+$/ : /$/, ''), files: audio.map(f => ({ name: f.name, blob: f })), track: 0, time: 0, progress: 0 });
     for (const f of files.filter(f => !isAudio(f))) {
       toast('Открываю ' + f.name + '…');
       await save({ id: crypto.randomUUID(), type: 'text', ...await parseBook(f), pos: 0, progress: 0 });
