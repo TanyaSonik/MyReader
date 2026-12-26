@@ -196,7 +196,7 @@ function open(b) {
   requestAnimationFrame(() => restoring = false);
 }
 const goTo = i => { para = i; if (i) $('text').children[i]?.scrollIntoView(); else scrollTo(0, 0); };
-const showPercent = () => $('percent').textContent = Math.round(current.progress * 100) + '%';
+const showPercent = () => $('percent').textContent = `${current.pos + 1} / ${current.blocks.length}`;
 
 function setPos(i) {
   current.pos = para = i; current.progress = current.blocks.length > 1 ? i / (current.blocks.length - 1) : 1;
@@ -243,6 +243,7 @@ function speakFrom(i, run) {
     u.lang = 'ru-RU'; u.rate = prefs.rate;
     u.voice = synth.getVoices().find(v => v.voiceURI === prefs.voice) || null;
     let started = false, done = false, quiet = 0;
+    const limit = Date.now() + 5000 + u.text.length * 125 / prefs.rate; // дольше фраза звучать не может
     const next = () => { if (done || run !== speakRun) return; done = true; clearInterval(speakFrom.poll); clearTimeout(speakFrom.t); say(); };
     u.onstart = () => { started = true; clearTimeout(speakFrom.t); };
     u.onend = next;
@@ -254,6 +255,7 @@ function speakFrom(i, run) {
       quiet = synth.speaking || synth.pending ? 0 : quiet + 1;
       if (synth.speaking) started = true;
       if (started && quiet >= 2) next();
+      else if (started && Date.now() > limit) { u.onend = u.onerror = null; synth.cancel(); next(); }
     }, 300);
     synth.speak(u);
     started = synth.speaking || synth.pending;
@@ -326,4 +328,4 @@ $('toc').onchange = e => { if (e.target.value === '') return; stopSpeak(); $('se
 $('back').onclick = () => { saveAudio(); showLibrary(); };
 
 apply(); showLibrary();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
