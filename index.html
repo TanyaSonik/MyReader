@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="manifest" href="manifest.json">
 <title>Моя читалка</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body data-theme="dark">
 <header>
@@ -23,7 +23,7 @@
   <label class="add">＋ Добавить книгу или аудио<input id="file" type="file" multiple hidden></label>
   <p class="hint">FB2, FB2.ZIP, EPUB, DOCX, TXT, MP3 или ZIP с MP3. Книги хранятся только на этом телефоне.</p>
   <ul id="books"></ul>
-  <p class="hint">Версия 4</p>
+  <p class="hint">Версия 5</p>
 </main>
 
 <main id="reader" hidden><article id="text"></article></main>
@@ -41,14 +41,14 @@
 </section>
 
 <footer id="ttsbar" hidden>
-  <button id="prev" aria-label="Предыдущий абзац">⏮</button><button id="speak">▶ Читать вслух</button><button id="next" aria-label="Следующий абзац">⏭</button><span id="percent"></span>
+  <button id="prev" aria-label="На две фразы назад">« 2 фразы</button><button id="speak">▶ Читать вслух</button><button id="next" aria-label="На две фразы вперёд">2 фразы »</button><span id="percent"></span>
 </footer>
 <footer id="audiobar" hidden>
   <audio id="audio" controls preload="metadata"></audio>
   <div><button id="rew">−15 с</button><button id="speed">1×</button><button id="fwd">+15 с</button></div>
 </footer>
 <div id="toast" hidden></div>
-<script src="jszip.min.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="jszip.min.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

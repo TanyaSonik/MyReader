@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const prefs = JSON.parse(localStorage.prefs || '{"size":20,"theme":"dark","rate":1}');
 const savePrefs = () => localStorage.prefs = JSON.stringify(prefs);
-let current = null, speaking = false, para = 0, track = 0, audioUrl = null, speakRun = 0, restoring = false;
+let current = null, speaking = false, para = 0, track = 0, audioUrl = null, speakRun = 0, restoring = false, sents = [], cur = 0;
 
 const dbp = new Promise((ok, no) => {
   const r = indexedDB.open('chitalka', 1);
@@ -189,23 +189,31 @@ function open(b) {
     return playTrack(b.track, b.time, false);
   }
   $('reader').hidden = $('ttsbar').hidden = $('menu').hidden = false;
-  $('text').replaceChildren(...b.blocks.map(x => el(x.h ? 'h2' : 'p', { textContent: x.t })));
+  $('text').replaceChildren(...b.blocks.map(x => el(x.h ? 'h2' : 'p', {}, ...splitSentences(x.t).map(t => el('span', { className: 's', textContent: t })))));
+  sents = [...$('text').querySelectorAll('.s')];
   $('toc').replaceChildren(el('option', { value: '', textContent: 'Перейти к главе…' }),
     ...b.blocks.flatMap((x, i) => x.h ? [el('option', { value: i, textContent: x.t.slice(0, 60) })] : []));
-  restoring = true; goTo(b.pos); showPercent();
+  restoring = true;
+  cur = b.sent ?? Math.max(0, sents.indexOf($('text').children[b.pos]?.firstChild));
+  goTo(cur); showPercent();
   requestAnimationFrame(() => restoring = false);
 }
-const goTo = i => { para = i; if (i) $('text').children[i]?.scrollIntoView(); else scrollTo(0, 0); };
+const splitSentences = t => t.match(/[^.!?…]+(?:[.!?…]+[»"”)]*\s*|$)|[.!?…]+\s*/g) || [t];
+const headerBottom = () => document.querySelector('header').offsetHeight;
+const goTo = i => { if (i && sents[i]) scrollBy(0, sents[i].getBoundingClientRect().top - headerBottom() - 12); else scrollTo(0, 0); };
 const showPercent = () => $('percent').textContent = `${current.pos + 1} / ${current.blocks.length}`;
 
 function setPos(i) {
-  current.pos = para = i; current.progress = current.blocks.length > 1 ? i / (current.blocks.length - 1) : 1;
+  cur = current.sent = i;
+  current.pos = [...$('text').children].indexOf(sents[i].parentElement);
+  current.progress = sents.length > 1 ? i / (sents.length - 1) : 1;
   showPercent(); clearTimeout(setPos.t); const b = current; setPos.t = setTimeout(() => save(b), 300);
 }
 addEventListener('scroll', () => {
   if (current?.type !== 'text' || speaking || restoring) return;
-  const top = document.querySelector('header').offsetHeight + 4;
-  const i = [...$('text').children].findIndex(p => p.getBoundingClientRect().bottom > top);
+  const top = headerBottom() + 4, r = sents[cur]?.getBoundingClientRect();
+  if (r && r.bottom > top && r.top < innerHeight - 90) return; // место чтения на экране: не сбиваем его
+  const i = sents.findIndex(x => x.getBoundingClientRect().bottom > top);
   if (i >= 0) setPos(i);
 }, { passive: true });
 
@@ -221,65 +229,63 @@ let wake = null;
 function stopSpeak() {
   speaking = false; speakRun++; clearTimeout(speakFrom.t); clearInterval(speakFrom.poll); synth?.cancel(); wake?.release(); wake = null;
   $('speak').textContent = '▶ Читать вслух';
-  document.querySelector('.now')?.classList.remove('now');
 }
 function mark(i) {
   document.querySelector('#text .now')?.classList.remove('now');
-  const p = $('text').children[i];
-  p.classList.add('now'); restoring = true; p.scrollIntoView({ block: 'start' }); setPos(i);
+  sents[i].classList.add('now'); restoring = true; goTo(i); setPos(i);
   clearTimeout(mark.t); mark.t = setTimeout(() => restoring = false, 300);
 }
 function speakFrom(i, run) {
   if (run !== speakRun) return;
-  const p = $('text').children[i];
-  if (!p) return stopSpeak();
+  if (i >= sents.length) return stopSpeak();
   mark(i);
-  const parts = p.textContent.match(/[^.!?…]+[.!?…]*\s*/g) || [p.textContent];
-  let k = 0;
-  const say = () => {
-    if (run !== speakRun) return;
-    if (k === parts.length) return speakFrom(i + 1, run);
-    const u = speakFrom.u = new SpeechSynthesisUtterance(parts[k++]); // ссылка нужна: иначе iOS теряет событие конца фразы
-    u.lang = 'ru-RU'; u.rate = prefs.rate;
-    u.voice = synth.getVoices().find(v => v.voiceURI === prefs.voice) || null;
-    let started = false, done = false, quiet = 0;
-    const limit = Date.now() + 5000 + u.text.length * 125 / prefs.rate; // дольше фраза звучать не может
-    const next = () => { if (done || run !== speakRun) return; done = true; clearInterval(speakFrom.poll); clearTimeout(speakFrom.t); say(); };
-    u.onstart = () => { started = true; clearTimeout(speakFrom.t); };
-    u.onend = next;
-    u.onerror = e => { if (run === speakRun) { stopSpeak(); toast('Голос не запустился: ' + e.error); } };
-    clearTimeout(speakFrom.t); clearInterval(speakFrom.poll);
-    speakFrom.t = setTimeout(() => { if (run === speakRun && !started) toast('Голос не отвечает. Выключите беззвучный режим или откройте читалку в Safari.'); }, 4000);
-    // запасной способ: айфон иногда не сообщает, что фраза закончилась
-    speakFrom.poll = setInterval(() => {
-      quiet = synth.speaking || synth.pending ? 0 : quiet + 1;
-      if (synth.speaking) started = true;
-      if (started && quiet >= 2) next();
-      else if (started && Date.now() > limit) { u.onend = u.onerror = null; synth.cancel(); next(); }
-    }, 300);
-    synth.speak(u);
-    started = synth.speaking || synth.pending;
-  };
-  say();
+  const u = speakFrom.u = new SpeechSynthesisUtterance(sents[i].textContent); // ссылка нужна: иначе iOS теряет событие конца фразы
+  u.lang = 'ru-RU'; u.rate = prefs.rate;
+  u.voice = synth.getVoices().find(v => v.voiceURI === prefs.voice) || null;
+  let started = false, done = false, quiet = 0;
+  const limit = Date.now() + 5000 + u.text.length * 125 / prefs.rate; // дольше фраза звучать не может
+  const next = () => { if (done || run !== speakRun) return; done = true; clearInterval(speakFrom.poll); clearTimeout(speakFrom.t); speakFrom(i + 1, run); };
+  u.onstart = () => { started = true; clearTimeout(speakFrom.t); };
+  u.onend = next;
+  u.onerror = e => { if (run === speakRun) { stopSpeak(); toast('Голос не запустился: ' + e.error); } };
+  clearTimeout(speakFrom.t); clearInterval(speakFrom.poll);
+  speakFrom.t = setTimeout(() => { if (run === speakRun && !started) toast('Голос не отвечает. Выключите беззвучный режим или откройте читалку в Safari.'); }, 4000);
+  // запасной способ: айфон иногда не сообщает, что фраза закончилась
+  speakFrom.poll = setInterval(() => {
+    quiet = synth.speaking || synth.pending ? 0 : quiet + 1;
+    if (synth.speaking) started = true;
+    if (started && quiet >= 2) next();
+    else if (started && Date.now() > limit) { u.onend = u.onerror = null; synth.cancel(); next(); }
+  }, 300);
+  synth.speak(u);
+  started = synth.speaking || synth.pending;
 }
 function jump(i) {
-  i = Math.max(0, Math.min($('text').children.length - 1, i));
+  i = Math.max(0, Math.min(sents.length - 1, i));
   if (!speaking) return mark(i);
   const run = ++speakRun; synth.cancel(); mark(i);
   setTimeout(() => speakFrom(i, run), 150);
 }
-$('prev').onclick = () => jump(para - 1);
-$('next').onclick = () => jump(para + 1);
-$('text').onclick = e => { const p = e.target.closest('#text > *'); if (p) jump([...$('text').children].indexOf(p)); };
-$('speak').onclick = async () => {
+$('prev').onclick = () => jump(cur - 2);
+$('next').onclick = () => jump(cur + 2);
+$('text').onclick = e => { const x = e.target.closest('.s'); if (x) jump(sents.indexOf(x)); };
+async function keepScreenOn() {
+  try { const w = await navigator.wakeLock.request('screen'); if (speaking) { wake?.release(); wake = w; } else w.release(); }
+  catch { toast('Не получается удержать экран включённым. Проверьте, не включён ли режим энергосбережения.'); }
+}
+$('speak').onclick = () => {
   if (speaking) return stopSpeak();
   if (!synth) return toast('В этом браузере нет чтения вслух');
   speaking = true; $('speak').textContent = '⏸ Пауза';
   // просим iOS считать это воспроизведением, а не сигналом уведомления (поддерживается не везде)
   if (navigator.audioSession) navigator.audioSession.type = 'playback';
-  speakFrom(para, ++speakRun);
-  try { wake = await navigator.wakeLock?.request('screen'); } catch {}
+  keepScreenOn();
+  speakFrom(cur, ++speakRun);
 };
+// экран погас: голос всё равно замолкает, поэтому запоминаем фразу и ждём нажатия ▶
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && current?.type === 'text') { if (speaking) stopSpeak(); save(current); }
+});
 
 /* ---------- аудиокниги: играют и при выключенном экране ---------- */
 const audio = $('audio');
@@ -319,12 +325,12 @@ $('settings').onclick = e => {
   const d = e.target.dataset;
   if (d.size) prefs.size = Math.min(34, Math.max(15, prefs.size + 2 * d.size));
   if (d.themeSet) prefs.theme = d.themeSet;
-  if (d.size || d.themeSet) { savePrefs(); apply(); if (d.size) goTo(para); }
+  if (d.size || d.themeSet) { savePrefs(); apply(); if (d.size) goTo(cur); }
 };
 $('menu').onclick = () => { fillVoices(); $('settings').hidden = !$('settings').hidden; };
 $('voice').onchange = e => { prefs.voice = e.target.value; savePrefs(); };
 $('rate').onchange = e => { prefs.rate = +e.target.value; savePrefs(); };
-$('toc').onchange = e => { if (e.target.value === '') return; stopSpeak(); $('settings').hidden = true; goTo(+e.target.value); setPos(+e.target.value); };
+$('toc').onchange = e => { if (e.target.value === '') return; stopSpeak(); $('settings').hidden = true; const i = sents.indexOf($('text').children[+e.target.value].firstChild); mark(i); };
 $('back').onclick = () => { saveAudio(); showLibrary(); };
 
 apply(); showLibrary();
