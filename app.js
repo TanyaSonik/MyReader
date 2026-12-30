@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const prefs = JSON.parse(localStorage.prefs || '{"size":20,"theme":"dark","rate":1}');
 const savePrefs = () => localStorage.prefs = JSON.stringify(prefs);
-let current = null, speaking = false, para = 0, track = 0, audioUrl = null, speakRun = 0, restoring = false, sents = [], cur = 0;
+let current = null, speaking = false, para = 0, track = 0, audioUrl = null, speakRun = 0, sents = [], cur = 0;
 
 const dbp = new Promise((ok, no) => {
   const r = indexedDB.open('chitalka', 1);
@@ -167,7 +167,7 @@ function el(tag, props = {}, ...kids) {
 async function showLibrary() {
   stopSpeak(); $('audio').pause(); current = null;
   for (const id of ['reader', 'player', 'settings', 'ttsbar', 'audiobar', 'back', 'menu']) $(id).hidden = true;
-  $('library').hidden = false; $('title').textContent = 'Мои книги';
+  $('library').hidden = false; document.body.classList.remove('reading'); $('title').textContent = 'Мои книги';
   const books = await store('readonly', s => s.getAll());
   $('books').replaceChildren(...books.map(b => {
     const del = el('button', { textContent: '✕', ariaLabel: 'Удалить' });
@@ -189,19 +189,34 @@ function open(b) {
     return playTrack(b.track, b.time, false);
   }
   $('reader').hidden = $('ttsbar').hidden = $('menu').hidden = false;
+  document.body.classList.add('reading'); scrollTo(0, 0);
   $('text').replaceChildren(...b.blocks.map(x => el(x.h ? 'h2' : 'p', {}, ...splitSentences(x.t).map(t => el('span', { className: 's', textContent: t })))));
   sents = [...$('text').querySelectorAll('.s')];
   $('toc').replaceChildren(el('option', { value: '', textContent: 'Перейти к главе…' }),
     ...b.blocks.flatMap((x, i) => x.h ? [el('option', { value: i, textContent: x.t.slice(0, 60) })] : []));
-  restoring = true;
   cur = b.sent ?? Math.max(0, sents.indexOf($('text').children[b.pos]?.firstChild));
-  goTo(cur); showPercent();
-  requestAnimationFrame(() => restoring = false);
+  layout(); goTo(cur); showPercent();
 }
 const splitSentences = t => t.match(/[^.!?…]+(?:[.!?…]+[»"”)]*\s*|$)|[.!?…]+\s*/g) || [t];
-const headerBottom = () => document.querySelector('header').offsetHeight;
-const goTo = i => { if (i && sents[i]) scrollBy(0, sents[i].getBoundingClientRect().top - headerBottom() - 12); else scrollTo(0, 0); };
-const showPercent = () => $('percent').textContent = `${current.pos + 1} / ${current.blocks.length}`;
+/* страницы: текст разложен колонками шириной в экран и сдвигается вбок */
+const GAP = 32;
+let page = 0;
+function layout() {
+  const r = $('reader'), t = $('text');
+  r.style.top = document.querySelector('header').offsetHeight + 'px';
+  r.style.bottom = $('ttsbar').offsetHeight + 'px';
+  t.style.columnWidth = t.style.width = r.clientWidth - GAP + 'px';
+}
+const pageAt = rect => Math.floor((rect.left - $('text').getBoundingClientRect().left + 2) / ($('reader').clientWidth));
+const pageOf = x => pageAt(x.getClientRects()[0] || x.getBoundingClientRect());
+const pageCount = () => sents.length ? pageAt([...sents[sents.length - 1].getClientRects()].pop()) + 1 : 1;
+function showPage(n) {
+  page = Math.max(0, Math.min(pageCount() - 1, n));
+  $('text').style.transform = `translateX(${-page * $('reader').clientWidth}px)`;
+  showPercent();
+}
+const goTo = i => showPage(sents[i] ? pageOf(sents[i]) : 0);
+const showPercent = () => $('percent').textContent = `стр. ${page + 1} из ${pageCount()}`;
 
 function setPos(i) {
   cur = current.sent = i;
@@ -209,13 +224,21 @@ function setPos(i) {
   current.progress = sents.length > 1 ? i / (sents.length - 1) : 1;
   showPercent(); clearTimeout(setPos.t); const b = current; setPos.t = setTimeout(() => save(b), 300);
 }
-addEventListener('scroll', () => {
-  if (current?.type !== 'text' || speaking || restoring) return;
-  const top = headerBottom() + 4, r = sents[cur]?.getBoundingClientRect();
-  if (r && r.bottom > top && r.top < innerHeight - 90) return; // место чтения на экране: не сбиваем его
-  const i = sents.findIndex(x => x.getBoundingClientRect().bottom > top);
-  if (i >= 0) setPos(i);
-}, { passive: true });
+function flip(d) {
+  const before = page; showPage(page + d);
+  if (page === before) return;
+  const i = sents.findIndex(x => pageOf(x) >= page);
+  if (i < 0 || pageOf(sents[i]) !== page) return; // на странице только середина длинной фразы
+  if (speaking) jump(i); else setPos(i);
+}
+let touch = null, swiped = false;
+$('reader').onpointerdown = e => { touch = { x: e.clientX, y: e.clientY }; swiped = false; };
+$('reader').onpointerup = e => {
+  if (!touch) return;
+  const dx = e.clientX - touch.x, dy = e.clientY - touch.y; touch = null;
+  if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) { swiped = true; flip(dx < 0 ? 1 : -1); }
+};
+addEventListener('resize', () => { if (current?.type === 'text') { layout(); goTo(cur); } });
 
 /* ---------- чтение вслух голосами телефона ---------- */
 const synth = window.speechSynthesis;
@@ -232,8 +255,7 @@ function stopSpeak() {
 }
 function mark(i) {
   document.querySelector('#text .now')?.classList.remove('now');
-  sents[i].classList.add('now'); restoring = true; goTo(i); setPos(i);
-  clearTimeout(mark.t); mark.t = setTimeout(() => restoring = false, 300);
+  sents[i].classList.add('now'); goTo(i); setPos(i);
 }
 function speakFrom(i, run) {
   if (run !== speakRun) return;
@@ -268,7 +290,7 @@ function jump(i) {
 }
 $('prev').onclick = () => jump(cur - 2);
 $('next').onclick = () => jump(cur + 2);
-$('text').onclick = e => { const x = e.target.closest('.s'); if (x) jump(sents.indexOf(x)); };
+$('text').onclick = e => { const x = e.target.closest('.s'); if (x && !swiped) jump(sents.indexOf(x)); };
 async function keepScreenOn() {
   try { const w = await navigator.wakeLock.request('screen'); if (speaking) { wake?.release(); wake = w; } else w.release(); }
   catch { toast('Не получается удержать экран включённым. Проверьте, не включён ли режим энергосбережения.'); }
@@ -325,7 +347,7 @@ $('settings').onclick = e => {
   const d = e.target.dataset;
   if (d.size) prefs.size = Math.min(34, Math.max(15, prefs.size + 2 * d.size));
   if (d.themeSet) prefs.theme = d.themeSet;
-  if (d.size || d.themeSet) { savePrefs(); apply(); if (d.size) goTo(cur); }
+  if (d.size || d.themeSet) { savePrefs(); apply(); if (d.size) goTo(cur); else showPercent(); }
 };
 $('menu').onclick = () => { fillVoices(); $('settings').hidden = !$('settings').hidden; };
 $('voice').onchange = e => { prefs.voice = e.target.value; savePrefs(); };
