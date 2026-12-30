@@ -192,6 +192,7 @@ function open(b) {
   document.body.classList.add('reading'); scrollTo(0, 0);
   $('text').replaceChildren(...b.blocks.map(x => el(x.h ? 'h2' : 'p', {}, ...splitSentences(x.t).map(t => el('span', { className: 's', textContent: t })))));
   sents = [...$('text').querySelectorAll('.s')];
+  $('copy').replaceChildren(...[...$('text').children].map(c => c.cloneNode(true)));
   $('toc').replaceChildren(el('option', { value: '', textContent: 'Перейти к главе…' }),
     ...b.blocks.flatMap((x, i) => x.h ? [el('option', { value: i, textContent: x.t.slice(0, 60) })] : []));
   cur = b.sent ?? Math.max(0, sents.indexOf($('text').children[b.pos]?.firstChild));
@@ -205,22 +206,45 @@ function layout() {
   const r = $('reader'), t = $('text');
   r.style.top = document.querySelector('header').offsetHeight + 'px';
   r.style.bottom = $('ttsbar').offsetHeight + 'px';
-  t.style.columnWidth = t.style.width = r.clientWidth - GAP + 'px';
+  for (const n of [t, $('copy')]) n.style.columnWidth = n.style.width = r.clientWidth - GAP + 'px';
 }
 const pageAt = rect => Math.floor((rect.left - $('text').getBoundingClientRect().left + 2) / ($('reader').clientWidth));
 const pageOf = x => pageAt(x.getClientRects()[0] || x.getBoundingClientRect());
 const pageCount = () => sents.length ? pageAt([...sents[sents.length - 1].getClientRects()].pop()) + 1 : 1;
+/* переворот: лист-копия со старой (или возвращаемой) страницей едет поверх настоящего текста */
+const width = () => $('reader').clientWidth;
+const setPage = (node, n) => node.style.transform = `translateX(${-n * width()}px)`;
+function lift(from, to) { // показать лист над страницей
+  setPage($('copy'), Math.min(from, to) === from ? from : to);
+  setPage($('text'), Math.max(from, to) === to ? to : from);
+  const now = sents.indexOf(document.querySelector('#text .now'));
+  const copies = $('copy').querySelectorAll('.s');
+  $('copy').querySelector('.now')?.classList.remove('now');
+  if (now >= 0) copies[now].classList.add('now');
+  $('sheet').hidden = $('shade').hidden = false;
+}
+function slide(x, ms) { // x: 0 — лист лежит на странице, -ширина — убран влево
+  for (const n of [$('sheet'), $('shade')]) n.style.transition = ms ? `transform ${ms}ms ease-in-out, opacity ${ms}ms` : 'none';
+  $('sheet').style.transform = `translateX(${x}px)`;
+  $('shade').style.opacity = Math.max(0, 1 + x / width()) * .35;
+  $('sheet').offsetWidth; // применить до следующего движения
+}
+function drop() {
+  clearTimeout(drop.t); drop.t = 0;
+  $('sheet').hidden = $('shade').hidden = true;
+  setPage($('text'), page);
+}
 function showPage(n, turn) {
   const old = page;
   page = Math.max(0, Math.min(pageCount() - 1, n));
-  const move = () => $('text').style.transform = `translateX(${-page * $('reader').clientWidth}px)`;
   showPercent();
-  if (!turn || page === old || !document.startViewTransition) return move();
-  // переворот листа: айфон сам делает снимки старой и новой страницы, а мы их анимируем
-  const html = document.documentElement;
-  html.dataset.turn = page > old ? 'next' : 'prev';
-  const t = showPage.t = document.startViewTransition(move);
-  t.finished.finally(() => { if (showPage.t === t) delete html.dataset.turn; });
+  if (turn && page === old && drop.t) return; // переворот уже идёт
+  clearTimeout(drop.t); drop.t = 0;
+  if (!turn || page === old) return drop();
+  lift(old, page);
+  const off = -width() - 30, forward = page > old;
+  slide(forward ? 0 : off, 0); slide(forward ? off : 0, 550);
+  drop.t = setTimeout(drop, 570);
 }
 const goTo = (i, turn) => showPage(sents[i] ? pageOf(sents[i]) : 0, turn);
 const showPercent = () => $('percent').innerHTML = `<b>${page + 1}</b><span>${page + 1} из ${pageCount()}</span>`;
@@ -231,20 +255,39 @@ function setPos(i) {
   current.progress = sents.length > 1 ? i / (sents.length - 1) : 1;
   showPercent(); clearTimeout(setPos.t); const b = current; setPos.t = setTimeout(() => save(b), 300);
 }
-function flip(d) {
-  const before = page; showPage(page + d, true);
-  if (page === before) return;
+// страница едет за пальцем
+let touch = null, swiped = false;
+$('reader').onpointerdown = e => { if (drop.t) drop(); touch = { x: e.clientX, y: e.clientY, dir: 0 }; swiped = false; };
+$('reader').onpointermove = e => {
+  if (!touch) return;
+  const dx = e.clientX - touch.x, dy = e.clientY - touch.y;
+  if (!touch.dir && (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy))) return;
+  const dir = dx < 0 ? 1 : -1;
+  if (dir !== touch.dir) {
+    if (page + dir < 0 || page + dir >= pageCount()) return;
+    touch.dir = dir; swiped = true; lift(page, page + dir);
+  }
+  slide(dir > 0 ? Math.min(0, dx) : Math.min(0, dx - width()), 0);
+};
+$('reader').onpointerup = $('reader').onpointercancel = e => {
+  if (!touch) return;
+  const { x, dir } = touch, dx = e.clientX - x; touch = null;
+  if (!dir) return;
+  const turn = e.type === 'pointerup' && dx * dir < -40;
+  slide(turn === (dir > 0) ? -width() - 30 : 0, 300);
+  if (turn) { page += dir; showPercent(); }
+  drop.t = setTimeout(drop, 320);
+  if (turn) turned();
+};
+function turned() {
   const i = sents.findIndex(x => pageOf(x) >= page);
   if (i < 0 || pageOf(sents[i]) !== page) return; // на странице только середина длинной фразы
   if (speaking) jump(i); else setPos(i);
 }
-let touch = null, swiped = false;
-$('reader').onpointerdown = e => { touch = { x: e.clientX, y: e.clientY }; swiped = false; };
-$('reader').onpointerup = e => {
-  if (!touch) return;
-  const dx = e.clientX - touch.x, dy = e.clientY - touch.y; touch = null;
-  if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) { swiped = true; flip(dx < 0 ? 1 : -1); }
-};
+function flip(d) {
+  const before = page; showPage(page + d, true);
+  if (page !== before) turned();
+}
 addEventListener('resize', () => { if (current?.type === 'text') { layout(); goTo(cur); } });
 
 /* ---------- чтение вслух голосами телефона ---------- */
