@@ -210,13 +210,20 @@ function layout() {
 const pageAt = rect => Math.floor((rect.left - $('text').getBoundingClientRect().left + 2) / ($('reader').clientWidth));
 const pageOf = x => pageAt(x.getClientRects()[0] || x.getBoundingClientRect());
 const pageCount = () => sents.length ? pageAt([...sents[sents.length - 1].getClientRects()].pop()) + 1 : 1;
-function showPage(n) {
+function showPage(n, turn) {
+  const old = page;
   page = Math.max(0, Math.min(pageCount() - 1, n));
-  $('text').style.transform = `translateX(${-page * $('reader').clientWidth}px)`;
+  const move = () => $('text').style.transform = `translateX(${-page * $('reader').clientWidth}px)`;
   showPercent();
+  if (!turn || page === old || !document.startViewTransition) return move();
+  // переворот листа: айфон сам делает снимки старой и новой страницы, а мы их анимируем
+  const html = document.documentElement;
+  html.dataset.turn = page > old ? 'next' : 'prev';
+  const t = showPage.t = document.startViewTransition(move);
+  t.finished.finally(() => { if (showPage.t === t) delete html.dataset.turn; });
 }
-const goTo = i => showPage(sents[i] ? pageOf(sents[i]) : 0);
-const showPercent = () => $('percent').textContent = `стр. ${page + 1} из ${pageCount()}`;
+const goTo = (i, turn) => showPage(sents[i] ? pageOf(sents[i]) : 0, turn);
+const showPercent = () => $('percent').innerHTML = `<b>${page + 1}</b><span>${page + 1} из ${pageCount()}</span>`;
 
 function setPos(i) {
   cur = current.sent = i;
@@ -225,7 +232,7 @@ function setPos(i) {
   showPercent(); clearTimeout(setPos.t); const b = current; setPos.t = setTimeout(() => save(b), 300);
 }
 function flip(d) {
-  const before = page; showPage(page + d);
+  const before = page; showPage(page + d, true);
   if (page === before) return;
   const i = sents.findIndex(x => pageOf(x) >= page);
   if (i < 0 || pageOf(sents[i]) !== page) return; // на странице только середина длинной фразы
@@ -255,7 +262,7 @@ function stopSpeak() {
 }
 function mark(i) {
   document.querySelector('#text .now')?.classList.remove('now');
-  sents[i].classList.add('now'); goTo(i); setPos(i);
+  sents[i].classList.add('now'); goTo(i, true); setPos(i);
 }
 function speakFrom(i, run) {
   if (run !== speakRun) return;
