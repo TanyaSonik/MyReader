@@ -165,7 +165,7 @@ function el(tag, props = {}, ...kids) {
 }
 
 async function showLibrary() {
-  stopSpeak(); $('audio').pause(); current = null;
+  stopSpeak(); $('audio').pause(); current = null; sleep = null; closePanel();
   for (const id of ['reader', 'player', 'settings', 'ttsbar', 'audiobar', 'back', 'menu']) $(id).hidden = true;
   $('library').hidden = false; document.body.classList.remove('reading'); $('title').textContent = 'Мои книги';
   const books = await store('readonly', s => s.getAll());
@@ -182,19 +182,18 @@ async function showLibrary() {
 }
 
 function open(b) {
-  current = b; $('library').hidden = true; $('back').hidden = false; $('title').textContent = b.title;
+  current = b; prefs.last = b.id; savePrefs(); $('menu').hidden = false; $('library').hidden = true; $('back').hidden = false; $('title').textContent = b.title;
   if (b.type === 'audio') {
+    showSleep();
     $('player').hidden = $('audiobar').hidden = false;
     $('tracks').replaceChildren(...b.files.map((f, i) => el('li', { textContent: f.name, onclick: () => playTrack(i, 0, true) })));
     return playTrack(b.track, b.time, false);
   }
-  $('reader').hidden = $('ttsbar').hidden = $('menu').hidden = false;
+  $('reader').hidden = $('ttsbar').hidden = false; $('menu').textContent = 'Aa';
   document.body.classList.add('reading'); scrollTo(0, 0);
   $('text').replaceChildren(...b.blocks.map(x => el(x.h ? 'h2' : 'p', {}, ...splitSentences(x.t).map(t => el('span', { className: 's', textContent: t })))));
   sents = [...$('text').querySelectorAll('.s')];
   $('copy').replaceChildren(...[...$('text').children].map(c => c.cloneNode(true)));
-  $('toc').replaceChildren(el('option', { value: '', textContent: 'Перейти к главе…' }),
-    ...b.blocks.flatMap((x, i) => x.h ? [el('option', { value: i, textContent: x.t.slice(0, 60) })] : []));
   cur = b.sent ?? Math.max(0, sents.indexOf($('text').children[b.pos]?.firstChild));
   layout(); goTo(cur); showPercent();
 }
@@ -376,9 +375,15 @@ function saveAudio() {
   Object.assign(current, { track, time: audio.currentTime, progress: (track + audio.currentTime / audio.duration) / current.files.length });
   save(current);
 }
-audio.ontimeupdate = () => { if (Date.now() - lastSave > 3000) { lastSave = Date.now(); saveAudio(); } };
+audio.onplay = () => { if (sleep?.until && Date.now() >= sleep.until) setSleep(null); };
+audio.ontimeupdate = () => { checkSleep(); if (Date.now() - lastSave > 3000) { lastSave = Date.now(); saveAudio(); } };
 audio.onpause = saveAudio;
-audio.onended = () => { if (current && track + 1 < current.files.length) playTrack(track + 1, 0, true); };
+audio.onended = () => {
+  const stop = !!sleep?.part; if (stop) setSleep(null);
+  if (!current || track + 1 >= current.files.length) return;
+  playTrack(track + 1, 0, !stop);
+  current.track = track; current.time = 0; save(current);
+};
 $('rew').onclick = () => audio.currentTime -= 15;
 $('fwd').onclick = () => audio.currentTime += 15;
 $('speed').onclick = () => {
@@ -399,11 +404,72 @@ $('settings').onclick = e => {
   if (d.themeSet) prefs.theme = d.themeSet;
   if (d.size || d.themeSet) { savePrefs(); apply(); if (d.size) goTo(cur); else showPercent(); }
 };
-$('menu').onclick = () => { fillVoices(); $('settings').hidden = !$('settings').hidden; };
+$('menu').onclick = () => { if (current?.type === 'audio') return sleepMenu(); fillVoices(); $('settings').hidden = !$('settings').hidden; };
 $('voice').onchange = e => { prefs.voice = e.target.value; savePrefs(); };
 $('rate').onchange = e => { prefs.rate = +e.target.value; savePrefs(); };
-$('toc').onchange = e => { if (e.target.value === '') return; stopSpeak(); $('settings').hidden = true; const i = sents.indexOf($('text').children[+e.target.value].firstChild); mark(i); };
+
+/* ---------- выезжающая панель: оглавление и таймер сна ---------- */
+function closePanel() { $('panel').hidden = $('veil').hidden = true; }
+function openPanel(title, rows) {
+  $('settings').hidden = true;
+  $('panel').replaceChildren(el('h3', { textContent: title }), ...rows.map(r => {
+    const b = el('button', { className: 'item' + (r.on ? ' on' : '') + (r.sub ? ' sub' : '') }, el('span', { textContent: r.text }), el('small', { textContent: r.note || '' }));
+    b.onclick = () => { closePanel(); r.go(); };
+    return b;
+  }));
+  $('panel').hidden = $('veil').hidden = false;
+  $('panel').querySelector('.on')?.scrollIntoView({ block: 'center' });
+}
+$('veil').onclick = closePanel;
+
+// в Word-файлах заголовки часто не размечены, поэтому узнаём их и по виду строки
+function isHeading(x) {
+  if (x.h) return true;
+  if (x.t.length > 70 || /[.,;:]$/.test(x.t)) return false;
+  if (/^(глава|часть|введение|заключение|предисловие|послесловие|приложение|благодарности|пролог|эпилог)(?![а-яё])/i.test(x.t)) return true;
+  return x.t.replace(/[^\p{L}]/gu, '').length > 3 && x.t === x.t.toUpperCase() && /[А-ЯЁ]/.test(x.t);
+}
+$('toc').onclick = () => {
+  const chapters = [];
+  let prevHeading = false;
+  current.blocks.forEach((x, i) => {
+    const heading = isHeading(x), main = heading && /^(глава|часть|введение|заключение|предисловие|послесловие|приложение|благодарности|пролог|эпилог)(?![а-яё])/i.test(x.t);
+    if (heading && prevHeading) chapters[chapters.length - 1].text += ' ' + x.t; // название в несколько строк
+    else if (heading) chapters.push({ text: x.t, main, first: $('text').children[i].firstChild });
+    prevHeading = heading;
+  });
+  if (!chapters.length) return toast('В этой книге не нашлось названий глав');
+  const here = chapters.filter(c => sents.indexOf(c.first) <= cur).length - 1;
+  openPanel('Оглавление', chapters.map((c, k) => ({ text: c.text, sub: !c.main, note: 'стр. ' + (pageOf(c.first) + 1), on: k === here, go: () => jump(sents.indexOf(c.first)) })));
+};
+
+/* ---------- таймер сна ---------- */
+let sleep = null; // { until } по часам или { part: true }
+function setSleep(v) { sleep = v; showSleep(); }
+function showSleep() {
+  if (current?.type !== 'audio') return;
+  $('menu').textContent = !sleep ? '🌙' : sleep.part ? '🌙 часть' : `🌙 ${Math.max(1, Math.ceil((sleep.until - Date.now()) / 60000))}м`;
+}
+function checkSleep() { // по событиям плеера: обычные таймеры айфон при погасшем экране задерживает
+  if (sleep?.until && Date.now() >= sleep.until) { setSleep(null); audio.pause(); } else showSleep();
+}
+function sleepMenu() {
+  openPanel('Выключить звук через', [
+    ...[15, 30, 45, 60].map(m => ({ text: m + ' минут', on: sleep?.minutes === m, go: () => setSleep({ minutes: m, until: Date.now() + m * 60000 }) })),
+    { text: 'В конце этой части', on: !!sleep?.part, go: () => setSleep({ part: true }) },
+    { text: 'Не выключать', on: !sleep, go: () => setSleep(null) },
+  ]);
+}
+
 $('back').onclick = () => { saveAudio(); showLibrary(); };
 
-apply(); showLibrary();
+// при запуске сразу открываем книгу, которую читали последней
+async function start() {
+  const last = (await store('readonly', s => s.getAll())).find(b => b.id === prefs.last);
+  if (!last) return showLibrary();
+  $('library').hidden = true;
+  open(last);
+  toast(last.type === 'audio' ? 'Нажмите ▶, чтобы продолжить' : 'Вы остановились здесь');
+}
+apply(); start();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });

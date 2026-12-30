@@ -46,3 +46,11 @@ footer{position:fixed;left:0;right:0;bottom:0;background:var(--card);padding:10p
 audio{width:100%}
 #audiobar button{background:var(--bg);margin:6px 4px 0}
 #toast{position:fixed;left:16px;right:16px;bottom:110px;background:#000d;color:#fff;border-radius:12px;padding:12px;text-align:center;z-index:4}
+/* выезжающая панель */
+#veil{position:fixed;inset:0;background:#0008;z-index:5}
+#panel{position:fixed;left:0;right:0;bottom:0;z-index:6;max-height:75vh;overflow-y:auto;background:var(--card);border-radius:22px 22px 0 0;padding:4px 16px calc(env(safe-area-inset-bottom) + 20px)}
+#panel h3{text-align:center}
+.item{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;text-align:left;background:var(--bg);margin-bottom:8px;padding:14px}
+.item.on{outline:2px solid var(--accent)}
+.item small{flex:none;color:var(--muted)}
+.item.sub{width:calc(100% - 18px);margin-left:18px;font-size:15px}

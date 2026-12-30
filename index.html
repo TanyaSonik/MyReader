@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="manifest" href="manifest.json">
 <title>Моя читалка</title>
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body data-theme="dark">
 <header>
@@ -19,11 +19,11 @@
   <button id="menu" hidden aria-label="Настройки">Aa</button>
 </header>
 
-<main id="library">
+<main id="library" hidden>
   <label class="add">＋ Добавить книгу или аудио<input id="file" type="file" multiple hidden></label>
   <p class="hint">FB2, FB2.ZIP, EPUB, DOCX, TXT, MP3 или ZIP с MP3. Книги хранятся только на этом телефоне.</p>
   <ul id="books"></ul>
-  <p class="hint">Версия 8</p>
+  <p class="hint">Версия 9</p>
 </main>
 
 <main id="reader" hidden><article id="text" class="text"></article><div id="shade" hidden></div><div id="sheet" hidden><article id="copy" class="text"></article></div></main>
@@ -37,7 +37,7 @@
   <div class="row">Тема <span><button data-theme-set="dark">Ночь</button><button data-theme-set="sepia">Сепия</button><button data-theme-set="light">День</button></span></div>
   <label class="row">Голос <select id="voice"></select></label>
   <label class="row">Скорость <input id="rate" type="range" min="0.7" max="2" step="0.1"></label>
-  <label class="row">Оглавление <select id="toc"></select></label>
+  <div class="row">Главы <button id="toc">Оглавление</button></div>
 </section>
 
 <footer id="ttsbar" hidden>
@@ -47,8 +47,10 @@
   <audio id="audio" controls preload="metadata"></audio>
   <div><button id="rew">−15 с</button><button id="speed">1×</button><button id="fwd">+15 с</button></div>
 </footer>
+<div id="veil" hidden></div>
+<div id="panel" hidden></div>
 <div id="toast" hidden></div>
-<script src="jszip.min.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="jszip.min.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
